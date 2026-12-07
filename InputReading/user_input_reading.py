@@ -47,11 +47,14 @@ class SimulationInputs:
     user_keys: list[str]
     user_names: list[str]
     user_yaml_paths: list[Path]
+    heat_pump_profile_ids: list[str | None]
+    heat_pump_parameters: list[dict | None]
 
     # Villamos energia-idősorok [kWh / step]
     e_pv_kwh: np.ndarray
     e_ue_kwh: np.ndarray
     e_el_heater_kwh: np.ndarray
+    e_heat_pump_kwh: np.ndarray
 
     # DHW hőenergia-idősor [kWhth / step]
     e_dhw_kwh: np.ndarray
@@ -60,6 +63,7 @@ class SimulationInputs:
     p_pv_kw: np.ndarray
     p_ue_kw: np.ndarray
     p_el_heater_kw: np.ndarray
+    p_heat_pump_kw: np.ndarray
 
     # DHW hőteljesítmény-idősor [kWth]
     p_dhw_kw: np.ndarray
@@ -74,6 +78,7 @@ class SimulationInputs:
     T_out: np.ndarray
     a_hss: np.ndarray
     eta_elh: np.ndarray
+    t_hss_min_in: np.ndarray
 
     # BESS paraméterek
     size_bess: np.ndarray
@@ -195,6 +200,7 @@ def _read_users(
     sim_yaml_path: os.PathLike | str,
     max_users: int | None,
     exclude: Iterable[str] | None,
+    target_user: str | None = None,
 ) -> list[str]:
     """
     Felhasználólista beolvasása.
@@ -240,6 +246,12 @@ def _read_users(
         u for u in users_list
         if str(u).strip().lower() not in exclude_set
     ]
+
+    if target_user is not None:
+        target = str(target_user).strip()
+        users_list = [u for u in users_list if str(u).strip() == target]
+        if not users_list:
+            raise RuntimeError(f"A megadott háztartás nem található a users_list-ben: {target}")
 
     if max_users is not None:
         users_list = users_list[: int(max_users)]
@@ -376,6 +388,7 @@ def read_simulation_inputs(
     search_roots: Iterable[os.PathLike | str] | None = None,
     exclude: Iterable[str] | None = None,
     warn_missing_user_yaml: bool = True,
+    target_user: str | None = None,
 ) -> SimulationInputs:
     """
     Egyetlen központi input-beolvasó minden szcenárióhoz.
@@ -410,6 +423,7 @@ def read_simulation_inputs(
         sim_yaml_path=sim_yaml_path,
         max_users=max_users,
         exclude=exclude,
+        target_user=target_user,
     )
 
     profiles_df = _read_profiles_csv(
@@ -422,10 +436,13 @@ def read_simulation_inputs(
     user_keys: list[str] = []
     user_names: list[str] = []
     user_yaml_paths: list[Path] = []
+    heat_pump_profile_ids: list[str | None] = []
+    heat_pump_parameters: list[dict | None] = []
 
     e_pv_cols: list[np.ndarray] = []
     e_ue_cols: list[np.ndarray] = []
     e_el_heater_cols: list[np.ndarray] = []
+    e_heat_pump_cols: list[np.ndarray] = []
     e_dhw_cols: list[np.ndarray] = []
 
     size_elh: list[float] = []
@@ -438,6 +455,7 @@ def read_simulation_inputs(
     T_out: list[float] = []
     a_hss: list[float] = []
     eta_elh: list[float] = []
+    t_hss_min_in: list[float] = []
 
     size_bess: list[float] = []
     eta_bess_in: list[float] = []
@@ -515,6 +533,28 @@ def read_simulation_inputs(
         e_el_heater_cols.append(e_el_heater)
 
         # ---------------------------------------------------------------------
+        # Hőszivattyú: új YAML-struktúra
+        # units.heat_pump.profile_id -> villamos profil azonosító
+        # A két paraméterblokkot változtatás nélkül megőrizzük.
+        # ---------------------------------------------------------------------
+        heat_pump = units.get("heat_pump") or {}
+        hp_profile = heat_pump.get("profile_id")
+        hp_profile = str(hp_profile) if hp_profile is not None else None
+        heat_pump_profile_ids.append(hp_profile)
+        heat_pump_parameters.append({
+            "household_parameters": heat_pump.get("household_parameters") or {},
+            "heat_pump_parameters": heat_pump.get("heat_pump_parameters") or {},
+            "profile_unit": heat_pump.get("profile_unit", "kWh/step"),
+        } if heat_pump else None)
+        e_heat_pump_cols.append(_profile_energy_from_df(
+            profiles_df,
+            hp_profile,
+            n_steps=n_steps,
+            label=f"HP - {name}",
+            default_zero=True,
+        ))
+
+        # ---------------------------------------------------------------------
         # BESS paraméterek
         # ---------------------------------------------------------------------
         bess = units.get("bess") or {}
@@ -542,6 +582,7 @@ def read_simulation_inputs(
         T_out_u = _safe_float(hss.get("T_out"), 55.0)
         a_hss_u = _safe_float(hss.get("a_hss"), 0.01275)
         eta_elh_u = _safe_float(hss.get("eta_elh"), 0.95)
+        t_hss_min_in_u = _safe_float(hss.get("t_hss_min_in"), 0.0)
 
         size_elh.append(size_elh_u)
         vol_hss_water.append(vol_hss_water_u)
@@ -553,6 +594,7 @@ def read_simulation_inputs(
         T_out.append(T_out_u)
         a_hss.append(a_hss_u)
         eta_elh.append(eta_elh_u)
+        t_hss_min_in.append(t_hss_min_in_u)
 
         # ---------------------------------------------------------------------
         # DHW literprofil -> hőenergia-idősor
@@ -579,11 +621,13 @@ def read_simulation_inputs(
     e_pv_kwh = np.column_stack(e_pv_cols).astype(float)
     e_ue_kwh = np.column_stack(e_ue_cols).astype(float)
     e_el_heater_kwh = np.column_stack(e_el_heater_cols).astype(float)
+    e_heat_pump_kwh = np.column_stack(e_heat_pump_cols).astype(float)
     e_dhw_kwh = np.column_stack(e_dhw_cols).astype(float)
 
     p_pv_kw = e_pv_kwh / float(dt)
     p_ue_kw = e_ue_kwh / float(dt)
     p_el_heater_kw = e_el_heater_kwh / float(dt)
+    p_heat_pump_kw = e_heat_pump_kwh / float(dt)
     p_dhw_kw = e_dhw_kwh / float(dt)
 
     return SimulationInputs(
@@ -592,15 +636,19 @@ def read_simulation_inputs(
         user_keys=user_keys,
         user_names=user_names,
         user_yaml_paths=user_yaml_paths,
+        heat_pump_profile_ids=heat_pump_profile_ids,
+        heat_pump_parameters=heat_pump_parameters,
 
         e_pv_kwh=e_pv_kwh,
         e_ue_kwh=e_ue_kwh,
         e_el_heater_kwh=e_el_heater_kwh,
+        e_heat_pump_kwh=e_heat_pump_kwh,
         e_dhw_kwh=e_dhw_kwh,
 
         p_pv_kw=p_pv_kw,
         p_ue_kw=p_ue_kw,
         p_el_heater_kw=p_el_heater_kw,
+        p_heat_pump_kw=p_heat_pump_kw,
         p_dhw_kw=p_dhw_kw,
 
         size_elh=np.asarray(size_elh, dtype=float),
@@ -612,6 +660,7 @@ def read_simulation_inputs(
         T_out=np.asarray(T_out, dtype=float),
         a_hss=np.asarray(a_hss, dtype=float),
         eta_elh=np.asarray(eta_elh, dtype=float),
+        t_hss_min_in=np.asarray(t_hss_min_in, dtype=float),
 
         size_bess=np.asarray(size_bess, dtype=float),
         eta_bess_in=np.asarray(eta_bess_in, dtype=float),
