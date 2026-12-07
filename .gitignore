@@ -41,3 +41,6 @@ config/config.ini
 /boiler_profile_comparison/
 /figures/
 /figures_buildings/
+!OptimizedScenarios/run_individual_optimization.py
+!OptimizedIndividualScenarios/run_individual_opt_boiler.py
+results/

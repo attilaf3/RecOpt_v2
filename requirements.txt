@@ -1,7 +1,7 @@
 pandas
 matplotlib
 numpy
-PuLP
+PuLP>=3,<4
 gurobipy
 PyYAML
 scipy
