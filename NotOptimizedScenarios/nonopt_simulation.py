@@ -9,7 +9,7 @@ import pandas as pd
 
 from NotOptimizedScenarios.nonopt_boiler import build_boiler_profiles
 from NotOptimizedScenarios.nonopt_data import DT, NonoptInput
-from Economics.nonoptimized import settle_nonoptimized
+from NotOptimizedScenarios.nonopt_finance import settle
 from NotOptimizedScenarios.nonopt_reporting import save_results
 from NotOptimizedScenarios.nonopt_sharing import SharingMode, share_timestep
 
@@ -236,7 +236,7 @@ def simulate(
         if np.max(np.abs(blocked_boiler)) > 1e-9:
             raise RuntimeError("A rule-based bojler energiát kapott a tiltott időszakban.")
     grid_geo = e_hp_geo.copy()
-    finance = settle_nonoptimized(grid_a, grid_b, flow["e_grid_export"], flow["e_shared_in"],
+    finance = settle(grid_a, grid_b, flow["e_grid_export"], flow["e_shared_in"],
                      flow["e_shared_out"], grid_geo=grid_geo)
     per_user, summary = _summaries(
         data, e_boiler, e_hp, e_hp_geo, e_load, flow, finance, bess_enabled,

@@ -8,8 +8,6 @@ import pandas as pd
 import yaml
 from scipy.linalg import expm
 
-from Economics.heat_pump import bill_heat_pump as bills
-
 
 # A modellezett HP-k közös, állandó hatásfokai.
 # A YAML esetleges COP/EER mezőit szándékosan nem használjuk.
@@ -325,6 +323,22 @@ def settle(pv,demand,community):
         sold=surplus*np.divide(total,u,out=np.zeros_like(u),where=u>1e-12)
     return dict(own=own,shared=shared,sold=sold,grid=deficit-shared,export=surplus-sold,
                 deficit=deficit,surplus=surplus)
+
+
+def bills(flows,geo,s,used=None):
+    count=flows['grid'].shape[0]
+    used=np.zeros(count) if used is None else np.asarray(used)
+    # A keret az A-mérő összes vételezésére vonatkozik: hálózat + megosztás.
+    grid=flows['grid'].sum(axis=1)*s.dt;share=flows['shared'].sum(axis=1)*s.dt
+    total=grid+share; low=np.minimum(total,np.maximum(s.annual_cap-used,0));high=total-low
+    # A havi elszámolás egységes átlagárat ad hálózati és megosztott energiára.
+    fraction=np.divide(low,total,out=np.zeros_like(low),where=total>1e-12)
+    cost=grid*(fraction*s.low+(1-fraction)*s.high)
+    cost+=share*(fraction*s.shared_low+(1-fraction)*s.shared_high+s.shared_rhd)
+    # Közösségi belső eladás átadás: a vevőnél költség, az eladónál bevétel.
+    cost+=(geo.sum(axis=1)*s.geo-flows['export'].sum(axis=1)*s.export
+           -flows['sold'].sum(axis=1)*s.export)*s.dt
+    return cost,used+total
 
 
 def bess_parameters(h, dt):
