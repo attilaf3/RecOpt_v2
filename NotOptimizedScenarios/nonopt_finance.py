@@ -26,7 +26,7 @@ def two_tier(energy: np.ndarray, limit: float, low_price: float, high_price: flo
     return low, high, low * low_price + high * high_price
 
 
-def settle_nonoptimized(
+def settle(
     grid_a: np.ndarray,
     grid_b: np.ndarray,
     grid_export: np.ndarray,
