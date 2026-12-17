@@ -125,8 +125,8 @@ def _balance_figure(chunk: pd.DataFrame, name: str, date: str):
     ]
     sinks = [
         ("Alapfogyasztás", _column(chunk, "p_base_load_kw"), PALETTE["base"]),
-        ("Bojler A", _column(chunk, "p_elh_kw"), PALETTE["boiler"]),
-        ("Mért bojler B", _column(chunk, "p_fixed_boiler_kw"), PALETTE["boiler_b"]),
+        ("Vezérelt bojler", _column(chunk, "p_elh_kw"), PALETTE["boiler"]),
+        ("Mért bojler", _column(chunk, "p_fixed_boiler_kw"), PALETTE["boiler_b"]),
         ("BESS töltés", _column(chunk, "p_bess_charge_kw"), PALETTE["charge"]),
         ("PV export", _column(chunk, "p_pv_export_kw"), PALETTE["export"]),
     ]

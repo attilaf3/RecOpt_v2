@@ -1,7 +1,7 @@
 """Compatibility entry point for the common individual optimization runner."""
-from OptimizedScenarios.run_individual_optimization import build_inputs, main, run, run_3d_k
+from OptimizedScenarios.run_individual_optimization import build_inputs, main, run
 
-__all__ = ["build_inputs", "main", "run", "run_3d_k"]
+__all__ = ["build_inputs", "main", "run"]
 
 if __name__ == "__main__":
     import runpy

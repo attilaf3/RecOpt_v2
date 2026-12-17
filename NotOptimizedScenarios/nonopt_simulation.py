@@ -7,11 +7,11 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from nonopt_boiler import build_boiler_profiles
-from nonopt_data import DT, NonoptInput
-from nonopt_finance import settle
-from nonopt_reporting import save_results
-from nonopt_sharing import SharingMode, share_timestep
+from NotOptimizedScenarios.nonopt_boiler import build_boiler_profiles
+from NotOptimizedScenarios.nonopt_data import DT, NonoptInput
+from NotOptimizedScenarios.nonopt_finance import settle
+from NotOptimizedScenarios.nonopt_reporting import save_results
+from NotOptimizedScenarios.nonopt_sharing import SharingMode, share_timestep
 
 
 EPS = 1e-12
@@ -40,13 +40,15 @@ def simulate(
     hp_baseline: bool = False,
     hp_tariff_mode: str = "GEO",
     save_outputs: bool = True,
+    cyclic_bess: bool = False,
+    hp_mode: str | None = None,
 ) -> dict:
     tariff = boiler_tariff.upper()
     if rule_based_boiler and tariff != "A":
         raise ValueError("A rule-based bojleres eset tarifája A kell legyen.")
     if not rule_based_boiler and tariff != "B":
         raise ValueError("A baseline mért bojlerprofilja B tarifás.")
-    if not rule_based_boiler and bess_share_pct > EPS:
+    if case_name in {"0-I", "0-K"} and bess_share_pct > EPS:
         raise ValueError("A baseline esetben nem lehet BESS.")
 
     e_boiler, boiler_diag = build_boiler_profiles(
@@ -84,109 +86,135 @@ def simulate(
     size = np.maximum(data.size_bess, 0.0)
     soc_min = np.maximum(data.soc_bess_min, 0.0) * size
     soc_max = np.maximum(soc_min, data.soc_bess_max * size)
-    soc = np.clip(0.5 * size, soc_min, soc_max)
-    soc_local, soc_grid = soc.copy(), np.zeros(users)
+    initial_local = np.where(bess_enabled, np.clip(0.5 * size, soc_min, soc_max), 0.0)
+    initial_grid = np.zeros(users)
     max_step = np.full(users, np.inf)
     valid_time = data.t_bess_min > EPS
     max_step[valid_time] = size[valid_time] / data.t_bess_min[valid_time] * DT
 
-    for t in range(n):
-        base_need = np.zeros(users)
-        boiler_need = np.zeros(users)
-        for u in range(users):
-            use_bess = bool(bess_enabled[u])
-            dispatch_load = e_base_a[t, u] + e_boiler_a[t, u]
-            pv = e_pv[t, u]
+    def dispatch(start_local, start_grid):
+        for values in flow.values():
+            values.fill(0.0)
+        soc_local, soc_grid = start_local.copy(), start_grid.copy()
+        soc = soc_local + soc_grid
+        for t in range(n):
+            base_need = np.zeros(users)
+            boiler_need = np.zeros(users)
+            for u in range(users):
+                use_bess = bool(bess_enabled[u])
+                dispatch_load = e_base_a[t, u] + e_boiler_a[t, u]
+                pv = e_pv[t, u]
 
-            if use_bess:
-                soc[u] *= data.eta_bess_stor[u]
-                soc_local[u] *= data.eta_bess_stor[u]
-                soc_grid[u] *= data.eta_bess_stor[u]
-                if soc[u] < soc_min[u] - EPS:
-                    grid_charge = min(
-                        (soc_min[u] - soc[u]) / max(data.eta_bess_in[u], EPS),
+                if use_bess:
+                    soc[u] *= data.eta_bess_stor[u]
+                    soc_local[u] *= data.eta_bess_stor[u]
+                    soc_grid[u] *= data.eta_bess_stor[u]
+                    if soc[u] < soc_min[u] - EPS:
+                        grid_charge = min(
+                            (soc_min[u] - soc[u]) / max(data.eta_bess_in[u], EPS),
+                            max_step[u],
+                        )
+                        stored = grid_charge * data.eta_bess_in[u]
+                        soc[u] += stored
+                        soc_grid[u] += stored
+                        flow["e_grid_to_bess"][t, u] = grid_charge
+                        flow["d_bess_ch"][t, u] = float(grid_charge > EPS)
+
+                pv_to_load = min(pv, dispatch_load)
+                remaining_load = max(dispatch_load - pv_to_load, 0.0)
+                remaining_pv = max(pv - pv_to_load, 0.0)
+                flow["e_pv_to_load"][t, u] = pv_to_load
+
+                discharge = 0.0
+                local_discharge = 0.0
+                if use_bess and remaining_pv > EPS:
+                    charge = min(
+                        remaining_pv,
                         max_step[u],
+                        max(soc_max[u] - soc[u], 0.0) / max(data.eta_bess_in[u], EPS),
                     )
-                    stored = grid_charge * data.eta_bess_in[u]
+                    stored = charge * data.eta_bess_in[u]
                     soc[u] += stored
-                    soc_grid[u] += stored
-                    flow["e_grid_to_bess"][t, u] = grid_charge
-                    flow["d_bess_ch"][t, u] = float(grid_charge > EPS)
+                    soc_local[u] += stored
+                    remaining_pv -= charge
+                    flow["e_pv_to_bess"][t, u] = charge
+                    flow["d_bess_ch"][t, u] = float(charge > EPS)
+                elif use_bess and remaining_load > EPS:
+                    discharge = min(
+                        remaining_load,
+                        max_step[u],
+                        max(soc[u] - soc_min[u], 0.0) * data.eta_bess_out[u],
+                    )
+                    if discharge > EPS:
+                        needed_soc = discharge / max(data.eta_bess_out[u], EPS)
+                        origin = soc_local[u] + soc_grid[u]
+                        local_soc = min(soc_local[u], needed_soc * soc_local[u] / origin) if origin > EPS else 0.0
+                        grid_soc = min(soc_grid[u], needed_soc - local_soc)
+                        remainder = needed_soc - local_soc - grid_soc
+                        add_local = min(max(soc_local[u] - local_soc, 0.0), remainder)
+                        local_soc += add_local
+                        grid_soc += min(max(soc_grid[u] - grid_soc, 0.0), remainder - add_local)
+                        soc_local[u] -= local_soc
+                        soc_grid[u] -= grid_soc
+                        soc[u] -= needed_soc
+                        local_discharge = local_soc * data.eta_bess_out[u]
+                        remaining_load -= discharge
+                        flow["d_bess_dis"][t, u] = 1.0
+                    flow["e_bess_to_load"][t, u] = discharge
+                    flow["e_bess_local_to_load"][t, u] = local_discharge
 
-            pv_to_load = min(pv, dispatch_load)
-            remaining_load = max(dispatch_load - pv_to_load, 0.0)
-            remaining_pv = max(pv - pv_to_load, 0.0)
-            flow["e_pv_to_load"][t, u] = pv_to_load
+                local_supply = pv_to_load + discharge
+                local_base = min(e_base_a[t, u], local_supply)
+                local_boiler = min(e_boiler_a[t, u], max(local_supply - local_base, 0.0))
+                base_need[u] = max(e_base_a[t, u] - local_base, 0.0)
+                boiler_need[u] = max(e_boiler_a[t, u] - local_boiler, 0.0)
+                flow["e_local_to_base"][t, u] = local_base
+                flow["e_local_to_boiler"][t, u] = local_boiler
+                flow["e_need_before_share"][t, u] = base_need[u] + boiler_need[u]
+                flow["e_surplus_before_share"][t, u] = remaining_pv
+                flow["e_bess"][t, u] = soc[u] if use_bess else 0.0
 
-            discharge = 0.0
-            local_discharge = 0.0
-            if use_bess and remaining_pv > EPS:
-                charge = min(
-                    remaining_pv,
-                    max_step[u],
-                    max(soc_max[u] - soc[u], 0.0) / max(data.eta_bess_in[u], EPS),
+            if community_settlement:
+                received, sent = share_timestep(
+                    flow["e_surplus_before_share"][t], flow["e_need_before_share"][t], sharing_mode,
                 )
-                stored = charge * data.eta_bess_in[u]
-                soc[u] += stored
-                soc_local[u] += stored
-                remaining_pv -= charge
-                flow["e_pv_to_bess"][t, u] = charge
-                flow["d_bess_ch"][t, u] = float(charge > EPS)
-            elif use_bess and remaining_load > EPS:
-                discharge = min(
-                    remaining_load,
-                    max_step[u],
-                    max(soc[u] - soc_min[u], 0.0) * data.eta_bess_out[u],
-                )
-                if discharge > EPS:
-                    needed_soc = discharge / max(data.eta_bess_out[u], EPS)
-                    origin = soc_local[u] + soc_grid[u]
-                    local_soc = min(soc_local[u], needed_soc * soc_local[u] / origin) if origin > EPS else 0.0
-                    grid_soc = min(soc_grid[u], needed_soc - local_soc)
-                    remainder = needed_soc - local_soc - grid_soc
-                    add_local = min(max(soc_local[u] - local_soc, 0.0), remainder)
-                    local_soc += add_local
-                    grid_soc += min(max(soc_grid[u] - grid_soc, 0.0), remainder - add_local)
-                    soc_local[u] -= local_soc
-                    soc_grid[u] -= grid_soc
-                    soc[u] -= needed_soc
-                    local_discharge = local_soc * data.eta_bess_out[u]
-                    remaining_load -= discharge
-                    flow["d_bess_dis"][t, u] = 1.0
-                flow["e_bess_to_load"][t, u] = discharge
-                flow["e_bess_local_to_load"][t, u] = local_discharge
+                flow["e_shared_in"][t], flow["e_shared_out"][t] = received, sent
 
-            local_supply = pv_to_load + discharge
-            local_base = min(e_base_a[t, u], local_supply)
-            local_boiler = min(e_boiler_a[t, u], max(local_supply - local_base, 0.0))
-            base_need[u] = max(e_base_a[t, u] - local_base, 0.0)
-            boiler_need[u] = max(e_boiler_a[t, u] - local_boiler, 0.0)
-            flow["e_local_to_base"][t, u] = local_base
-            flow["e_local_to_boiler"][t, u] = local_boiler
-            flow["e_need_before_share"][t, u] = base_need[u] + boiler_need[u]
-            flow["e_surplus_before_share"][t, u] = remaining_pv
-            flow["e_bess"][t, u] = soc[u] if use_bess else 0.0
-
-        if community_settlement:
-            received, sent = share_timestep(
-                flow["e_surplus_before_share"][t], flow["e_need_before_share"][t], sharing_mode,
+            received = flow["e_shared_in"][t]
+            shared_base = np.minimum(base_need, received)
+            shared_boiler = np.minimum(boiler_need, np.maximum(received - shared_base, 0.0))
+            flow["e_shared_to_base"][t] = shared_base
+            flow["e_shared_to_boiler"][t] = shared_boiler
+            flow["e_grid_to_base"][t] = np.maximum(base_need - shared_base, 0.0)
+            flow["e_grid_to_boiler_a"][t] = np.maximum(boiler_need - shared_boiler, 0.0)
+            flow["e_grid_to_boiler_b"][t] = e_boiler_b[t]
+            flow["e_grid_to_boiler"][t] = (
+                flow["e_grid_to_boiler_a"][t] + flow["e_grid_to_boiler_b"][t]
             )
-            flow["e_shared_in"][t], flow["e_shared_out"][t] = received, sent
+            flow["e_grid_export"][t] = np.maximum(
+                flow["e_surplus_before_share"][t] - flow["e_shared_out"][t], 0.0,
+            )
+        return soc_local, soc_grid
 
-        received = flow["e_shared_in"][t]
-        shared_base = np.minimum(base_need, received)
-        shared_boiler = np.minimum(boiler_need, np.maximum(received - shared_base, 0.0))
-        flow["e_shared_to_base"][t] = shared_base
-        flow["e_shared_to_boiler"][t] = shared_boiler
-        flow["e_grid_to_base"][t] = np.maximum(base_need - shared_base, 0.0)
-        flow["e_grid_to_boiler_a"][t] = np.maximum(boiler_need - shared_boiler, 0.0)
-        flow["e_grid_to_boiler_b"][t] = e_boiler_b[t]
-        flow["e_grid_to_boiler"][t] = (
-            flow["e_grid_to_boiler_a"][t] + flow["e_grid_to_boiler_b"][t]
-        )
-        flow["e_grid_export"][t] = np.maximum(
-            flow["e_surplus_before_share"][t] - flow["e_shared_out"][t], 0.0,
-        )
+    if cyclic_bess and bess_enabled.any():
+        for _ in range(128):
+            end_local, end_grid = dispatch(initial_local, initial_grid)
+            if np.allclose(end_local, initial_local, atol=1e-7, rtol=0) and np.allclose(
+                end_grid, initial_grid, atol=1e-7, rtol=0
+            ):
+                break
+            initial_local, initial_grid = end_local, end_grid
+        else:
+            raise RuntimeError("A szabályalapú akkumulátor ciklikus állapota nem konvergált.")
+        history = flow["e_bess"][:, bess_enabled]
+        if (history < soc_min[bess_enabled] - 1e-7).any() or (
+            history > soc_max[bess_enabled] + 1e-7
+        ).any():
+            raise RuntimeError("A ciklikus akkumulátor túllépi a töltöttségi határait.")
+        flow["e_bess_start"] = np.vstack((initial_local + initial_grid, flow["e_bess"][:-1]))
+        flow["e_bess_end"] = flow["e_bess"]
+    else:
+        dispatch(initial_local, initial_grid)
 
     grid_a = (
         flow["e_grid_to_base"] + flow["e_grid_to_bess"]
@@ -219,6 +247,10 @@ def simulate(
                  "e_grid_import_geo": grid_geo, "e_boiler": e_boiler,
                  "e_boiler_a": e_boiler_a, "e_boiler_b": e_boiler_b, "e_pv": e_pv,
                  "e_grid_import_a": grid_a, "e_grid_import_b": grid_b})
+    if hp_mode is not None:
+        summary["hp_mode"] = hp_mode
+    if cyclic_bess and bess_enabled.any():
+        summary["bess_terminal"] = "cyclic"
     if save_outputs:
         save_results(
             out_dir, data.user_names, per_user, summary, flow,

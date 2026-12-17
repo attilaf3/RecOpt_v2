@@ -10,9 +10,6 @@ import numpy as np
 import pandas as pd
 import yaml
 
-from nonopt_hp import load_hp_profiles
-
-
 DT = 0.25
 N_STEPS = 35040
 C_HSS = 0.00116667
@@ -62,19 +59,31 @@ def _find_yaml(roots: Iterable[Path], user_key: str) -> Path | None:
     return None
 
 
+def household_yaml_roots(sim_path: Path) -> list[Path]:
+    return [sim_path.parent / name for name in ("users_v3", "Users_v2", "users_v2", "Users", "users", "")]
+
+
 def load_inputs(
     sim_yaml: str | Path,
     profiles_csv: str | Path,
     dhw_profiles_csv: str | Path,
     max_users: int = 105,
     hp_profiles_csv: str | Path | None = None,
+    user_yaml_dir: Path | None = None,
 ) -> NonoptInput:
     sim_path = Path(sim_yaml)
     profiles = pd.read_csv(profiles_csv, index_col=0)
     profiles.columns = profiles.columns.map(str)
     dhw = pd.read_csv(dhw_profiles_csv, index_col=0)
     dhw.columns = dhw.columns.map(str)
-    hp_profiles = load_hp_profiles(hp_profiles_csv) if hp_profiles_csv is not None else None
+    hp_profiles = None
+    if hp_profiles_csv is not None:
+        hp_profiles = pd.read_csv(hp_profiles_csv, index_col=0)
+        if len(hp_profiles) != N_STEPS:
+            raise ValueError(f"A hőszivattyúprofilok hossza {N_STEPS} kell legyen.")
+        values = hp_profiles.to_numpy(dtype=float)
+        if not np.isfinite(values).all() or (values < 0).any():
+            raise ValueError("A hőszivattyúprofilok véges, nemnegatív kWh-értékeket várnak.")
 
     config = yaml.safe_load(sim_path.read_text(encoding="utf-8")) or {}
     excluded = {"battery", "bess", "community"}
@@ -82,9 +91,7 @@ def load_inputs(
         str(key) for key in config.get("users_list", [])[:max_users]
         if str(key).strip().lower() not in excluded
     ]
-    roots = [
-        sim_path.parent / "users_v3",
-    ]
+    roots = [user_yaml_dir] if user_yaml_dir is not None else household_yaml_roots(sim_path)
 
     names: list[str] = []
     matched_hp_cols: set[str] = set()
@@ -144,10 +151,6 @@ def load_inputs(
 
     if not names:
         raise RuntimeError("Nincs feldolgozható felhasználó.")
-    if hp_profiles is not None and matched_hp_cols != set(hp_profiles.columns):
-        missing = sorted(set(hp_profiles.columns) - matched_hp_cols)
-        raise ValueError(f"HP profiles without a selected users_v3 YAML: {missing}")
-
     matrices = {key: np.column_stack(columns[key]).astype(float) for key in (
         "e_pv", "e_base", "e_boiler_measured", "e_hp", "p_dhw"
     )}

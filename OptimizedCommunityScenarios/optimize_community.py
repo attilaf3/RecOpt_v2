@@ -224,6 +224,7 @@ def optimize_community(
     a_low_remaining_kwh=None,
     b_low_remaining_kwh=None,
     enforce_terminal_state=False,
+    cyclic_bess=False,
     thermal_shortfall_penalty_ft_per_kwh=1_000_000.0,
     objective="bill",
     sharing_mode="proportional",
@@ -581,6 +582,8 @@ def optimize_community(
         if bess_enabled[u]:
             bs = bess_state[u]
             model += bs["energy"][0] == bess_initial_energy[u]
+            if cyclic_bess:
+                model += bs["energy"][steps_count] == bs["energy"][0]
             add_minimum(bs["charge"], bs["charge_start"], 1.0, f"bch_{u}")
             add_minimum(bs["discharge"], bs["discharge_start"], 1.0, f"bdis_{u}")
         if (u + 1) % 5 == 0 or u + 1 == users_count:

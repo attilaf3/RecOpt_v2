@@ -7,6 +7,7 @@ from unittest.mock import patch
 from Scenarios import (
     ScenarioError,
     ScenarioIncompleteError,
+    ScenarioNotFoundError,
     build_execution_plan,
     get_scenario,
     list_scenarios,
@@ -15,10 +16,7 @@ from Scenarios import (
 )
 
 
-EXPECTED_CODES = (
-    "0-I", "0-K", "1d-I", "1d-K", "2d-K", "3d-I", "3d-K",
-    "4d-I", "4d-K-E", "4d-K-C", "5d-I", "5d-K",
-)
+EXPECTED_CODES = ("0-I", "0-K", "1d-I", "1d-K", "3d-I", "4d-K-E", "4d-K-C")
 
 
 class ScenarioManagerTests(unittest.TestCase):
@@ -29,30 +27,46 @@ class ScenarioManagerTests(unittest.TestCase):
     def test_0_i_maps_to_individual_baseline(self):
         plan = build_execution_plan("0-I")
         self.assertEqual(plan.runner, "nonoptimized_individual")
-        self.assertEqual(plan.kwargs["scenario"], "a")
-        self.assertFalse(plan.kwargs["include_bess"])
-        self.assertTrue(plan.kwargs["include_heat_pump"])
+        self.assertFalse(plan.kwargs["community_settlement"])
+        self.assertFalse(plan.kwargs["rule_based_boiler"])
+        self.assertEqual(plan.kwargs["bess_share_pct"], 0)
         self.assertEqual(plan.kwargs["boiler_tariff"], "B")
 
-    def test_3d_k_maps_optimization_to_community_settlement(self):
-        plan = build_execution_plan("3d-k")
-        self.assertEqual(plan.runner, "individual_optimized")
-        self.assertEqual(plan.kwargs["settlement_mode"], "community")
+    def test_master_optimized_scenarios_select_objectives(self):
+        plan = build_execution_plan("3d-I")
+        self.assertEqual(plan.kwargs["settlement_mode"], "individual")
         self.assertEqual(plan.kwargs["boiler_tariff"], "A")
+        self.assertEqual(build_execution_plan("4d-K-E").kwargs["objective"], "grid")
+        self.assertEqual(build_execution_plan("4d-K-C").kwargs["objective"], "bill")
 
-    def test_4d_variants_select_correct_objective_and_settlement(self):
-        plan_i = build_execution_plan("4d-I")
-        plan_e = build_execution_plan("4d-K-E")
-        plan_c = build_execution_plan("4d-K-C")
-        self.assertEqual((plan_i.kwargs["objective"], plan_i.kwargs["settlement_mode"]), ("grid", "individual"))
-        self.assertEqual((plan_e.kwargs["objective"], plan_e.kwargs["settlement_mode"]), ("grid", "community"))
-        self.assertEqual((plan_c.kwargs["objective"], plan_c.kwargs["settlement_mode"]), ("bill", "community"))
+    def test_reference_heat_pump_modes(self):
+        for code in ("0-I", "0-K"):
+            self.assertEqual(build_execution_plan(code).kwargs["hp_mode"], "off")
+            csv = build_execution_plan(code, hp_mode="csv", hp_profiles_csv=Path("hp.csv"))
+            self.assertEqual(csv.kwargs["hp_profiles_csv"], Path("hp.csv"))
+            generated = build_execution_plan(code, hp_mode="generated", hp_share_pct=40)
+            self.assertEqual(generated.kwargs["hp_share_pct"], 40)
+            with self.assertRaises(ScenarioError):
+                build_execution_plan(code, hp_mode="csv")
+        with self.assertRaises(ScenarioError):
+            build_execution_plan("1d-I", hp_mode="generated")
 
-    def test_unavailable_and_partial_scenarios_are_guarded(self):
+    def test_rule_based_cases_can_use_measured_boiler_with_bess(self):
+        for code in ("1d-I", "1d-K"):
+            with self.subTest(code=code):
+                modeled = build_execution_plan(code, bess_share_pct=40).kwargs
+                measured = build_execution_plan(code, boiler_mode="measured", bess_share_pct=40).kwargs
+                self.assertTrue(modeled["rule_based_boiler"])
+                self.assertFalse(measured["rule_based_boiler"])
+                self.assertEqual((modeled["boiler_tariff"], measured["boiler_tariff"]), ("A", "B"))
+                self.assertEqual(measured["bess_share_pct"], 40)
+
+    def test_removed_codes_and_partial_scenarios_are_guarded(self):
+        for code in ("3d-K", "4d-I", "5d-K"):
+            with self.assertRaises(ScenarioNotFoundError):
+                build_execution_plan(code)
         with self.assertRaises(ScenarioIncompleteError):
-            build_execution_plan("5d-K")
-        with self.assertRaises(ScenarioIncompleteError):
-            run_scenario("3d-K")
+            run_scenario("3d-I")
 
     def test_unknown_override_is_rejected(self):
         with self.assertRaises(ScenarioError):
