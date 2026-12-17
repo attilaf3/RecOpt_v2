@@ -243,6 +243,19 @@ def run(
         for key in ("p_pv_bess", "p_grid_bess", "p_bess_in", "p_bess_out",
                     "p_bess_to_boiler", "e_bess", "e_bess_start", "e_bess_end", "d_bess_ch", "d_bess_dis"):
             ts[key] = res[key]
+        ts = ts.assign(
+            p_pv_kw=ts["p_pv"],
+            p_base_load_kw=ts["p_ue"],
+            p_elh_kw=ts["p_elh_in"],
+            p_fixed_boiler_kw=ts["p_el_heater_fixed"],
+            p_bess_charge_kw=ts["p_bess_in"],
+            p_bess_discharge_kw=ts["p_bess_out"],
+            p_pv_export_kw=ts["p_pv_grid"],
+            p_grid_import_a_kw=(ts["e_grid_a_low_step"] + ts["e_grid_a_high_step"]) / dt,
+            p_grid_import_b_kw=(ts["e_grid_b_low_step"] + ts["e_grid_b_high_step"]) / dt,
+            e_bess_kwh=ts["e_bess_start"],
+            t_hss_C=ts["t_hss"],
+        )
         safe_name = str(name).replace("/", "_").replace("\\", "_")
         pd.DataFrame({"e_bess_boundary": res["e_bess_boundary"]}).to_csv(
             out / f"bess_boundary_{safe_name}.csv", index=False)
@@ -374,7 +387,7 @@ def run(
     summary = {
         "n_households": len(user_names),
         "out_dir": str(out),
-        "scenario_code": ("3d-K" if settlement_mode == "community" else "3d-I") if objective == "bill" else None,
+        "scenario_code": "3d-I" if settlement_mode == "individual" and objective == "bill" else None,
         "settlement_mode": settlement_mode,
         "sharing_mode": sharing_mode if settlement_mode == "community" else None,
         "physical_grid_import_kwh": float(energy_df["grid_import_total_kwh"].sum()),
@@ -406,16 +419,6 @@ def run(
     return summary
 
 
-def run_3d_k(**kwargs) -> dict:
-    """Run individual financial optimization with community settlement (3d-K)."""
-    kwargs = dict(kwargs)
-    kwargs["settlement_mode"] = "community"
-    kwargs.setdefault("boiler_tariff", "A")
-    kwargs.setdefault("out_dir", config.getpath("paths", "scenario_3d_k_output"))
-    return run(**kwargs)
-
-
-# --- CLI -----------------------------------------------------------------------
 def main(argv: list[str] | None = None):
     ap = argparse.ArgumentParser(description="Optimize multi-user from YAMLs (subset).")
     ap.add_argument("--sim", required=True, help="Path to simulation_config YAML.")

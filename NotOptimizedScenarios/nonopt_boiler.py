@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from nonopt_data import C_HSS, DT, NonoptInput
+from NotOptimizedScenarios.nonopt_data import C_HSS, DT, NonoptInput
 
 
 EPS = 1e-12

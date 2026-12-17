@@ -43,4 +43,7 @@ config/config.ini
 /figures_buildings/
 !OptimizedScenarios/run_individual_optimization.py
 !OptimizedIndividualScenarios/run_individual_opt_boiler.py
+!/run_scenario.py
+!/NotOptimizedScenarios/run_nonoptimized.py
+!/OptimizedCommunityScenarios/run_community.py
 results/

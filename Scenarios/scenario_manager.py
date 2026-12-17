@@ -5,9 +5,6 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Callable, Literal
 
-from Utility.configuration import config
-
-
 ImplementationStatus = Literal["implemented", "partial", "unavailable"]
 
 
@@ -96,31 +93,19 @@ SCENARIOS: dict[str, ScenarioDefinition] = {
                   "Measured reference operation and cost.", None, runner="nonoptimized_individual", status="implemented"),
         _scenario("0-K", "none; measured data", "community", "baseline", "thermostat", "none", "B/GEO",
                   "Effect of community settlement without control.", None, runner="nonoptimized_community", status="partial",
-                  limitations=("Community non-optimized execution does not yet model heat pumps.",)),
+                  limitations=("Heat pumps use an optional precomputed profile.",)),
         _scenario("1d-I", "individual rule-based", "individual", "rule-based", "rule-based", "rule-based", "A/A",
                   "Uncoordinated household-level rule-based control.", None, runner="nonoptimized_individual", status="partial",
                   sensitivities=SENSITIVITIES,
-                  limitations=("The current runner uses greedy BESS control and baseline boiler/thermostatic HP logic.",)),
+                  limitations=("BESS and boiler use rule-based control. Heat pumps use an optional precomputed profile.",)),
         _scenario("1d-K", "individual rule-based", "community", "rule-based", "rule-based", "rule-based", "A/A",
                   "Local rule-based control with community settlement.", None, runner="nonoptimized_community", status="partial",
                   sensitivities=SENSITIVITIES,
-                  limitations=("Community heat-pump and complete rule-based device control are not yet implemented.",)),
-        _scenario("2d-K", "community rule-based", "community", "community rule-based", "community rule-based",
-                  "community rule-based", "A/A", "Additional value of simple community coordination.", None,
-                  runner=None, status="unavailable",
-                  limitations=("No community rule-based controller is implemented.",)),
+                  limitations=("BESS and boiler use local rule-based control. Heat pumps use an optional precomputed profile.",)),
         _scenario("3d-I", "individual optimization", "individual", "optimized", "optimized", "optimized", "A/A",
                   "Household financial optimization of flexible devices.", "financial", runner="individual_optimized",
                   status="partial", sensitivities=SENSITIVITIES,
                   limitations=("The common individual model supports boiler and BESS; flexible heat-pump control is pending.",)),
-        _scenario("3d-K", "individual optimization", "community", "optimized", "optimized", "optimized", "A/A",
-                  "Individual optimization followed by community settlement.", "financial", runner="individual_optimized",
-                  status="partial", sensitivities=SENSITIVITIES,
-                  limitations=("Community settlement and combined boiler-BESS optimization are available; flexible heat-pump control is pending.",)),
-        _scenario("4d-I", "community optimization", "individual", "community optimized", "community optimized",
-                  "community optimized", "A/A", "Technical effect of community coordination under individual billing.",
-                  "energy", runner="community_optimized", status="partial",
-                  limitations=("Individual settlement is complete; the community optimizer currently covers BESS and boiler, not HP.",)),
         _scenario("4d-K-E", "community optimization", "community", "community optimized", "community optimized",
                   "community optimized", "A/A", "Technical and settlement value of full community coordination.",
                   "energy", runner="community_optimized", status="partial", sensitivities=SENSITIVITIES,
@@ -129,14 +114,6 @@ SCENARIOS: dict[str, ScenarioDefinition] = {
                   "community optimized", "A/A", "Financial value of full community coordination.",
                   "financial", runner="community_optimized", status="partial", sensitivities=SENSITIVITIES,
                   limitations=("The community optimizer currently covers BESS and boiler, not HP.",)),
-        _scenario("5d-I", "aggregator optimization", "individual", "aggregator optimized", "aggregator optimized",
-                  "aggregator optimized", "A/A", "Grid-service potential under individual billing.", "DSO",
-                  runner=None, status="unavailable",
-                  limitations=("No aggregator/DSO objective or network constraint model is implemented.",)),
-        _scenario("5d-K", "aggregator optimization", "community", "aggregator optimized", "aggregator optimized",
-                  "aggregator optimized", "A/A", "DSO-oriented operation with community settlement.", "DSO",
-                  runner=None, status="unavailable", sensitivities=SENSITIVITIES,
-                  limitations=("No aggregator/DSO objective or network constraint model is implemented.",)),
     )
 }
 
@@ -160,6 +137,8 @@ def list_scenarios() -> tuple[ScenarioDefinition, ...]:
 
 
 def _runtime_defaults(code: str) -> dict[str, Any]:
+    from Utility.configuration import config
+
     output_key = code.lower().replace("-", "_") + "_output"
     return {
         "sim_yaml": config.getpath("paths", "simulation_yaml"),
@@ -169,7 +148,6 @@ def _runtime_defaults(code: str) -> dict[str, Any]:
         "max_users": config.getint("scenario", "max_users"),
         "pv_ratio": config.getfloat("scenario", "pv_ratio"),
         "bess_share_pct": config.getfloat("scenario", "bess_share_pct"),
-        "heat_pump_share_pct": config.getfloat("scenario", "heat_pump_share_pct"),
         "sharing_mode": config.getstring("scenario", "sharing_mode"),
         "run_lp": config.getboolean("scenario", "run_lp"),
         "allow_grid_charge_for_min_soc": config.getboolean("bess", "allow_grid_charge_for_min_soc", fallback=False),
@@ -184,10 +162,20 @@ def build_execution_plan(code: str, **overrides: Any) -> ScenarioExecutionPlan:
 
     allowed_overrides = {
         "sim_yaml", "profiles_csv", "dhw_profiles_csv", "out_dir", "max_users",
-        "pv_ratio", "bess_share_pct", "heat_pump_share_pct", "sharing_mode", "run_lp",
-        "allow_grid_charge_for_min_soc",
-        "boiler_timing", "boiler_tariff", "objective",
+        "pv_ratio", "bess_share_pct", "sharing_mode",
     }
+    if definition.runner.startswith("nonoptimized"):
+        allowed_overrides.add("hp_profiles_csv")
+        if definition.code.startswith("1d-"):
+            allowed_overrides.add("boiler_mode")
+        else:
+            allowed_overrides.update({"hp_mode", "hp_input_users", "hp_share_pct", "hp_seed"})
+    elif definition.runner == "individual_optimized":
+        allowed_overrides.update({
+            "run_lp", "allow_grid_charge_for_min_soc", "boiler_timing", "boiler_tariff", "objective",
+        })
+    else:
+        allowed_overrides.update({"run_lp", "solver"})
     unknown = set(overrides) - allowed_overrides
     if unknown:
         raise ScenarioError(f"Ismeretlen futtatási paraméter(ek): {', '.join(sorted(unknown))}")
@@ -205,20 +193,37 @@ def build_execution_plan(code: str, **overrides: Any) -> ScenarioExecutionPlan:
     if definition.runner.startswith("nonoptimized"):
         is_community = definition.settlement == "community"
         is_reference = definition.code.startswith("0-")
+        boiler_mode = options.get("boiler_mode", "measured" if is_reference else "pv-model")
+        if boiler_mode not in {"measured", "pv-model"}:
+            raise ScenarioError("boiler_mode csak 'measured' vagy 'pv-model' lehet.")
+        model_boiler = boiler_mode == "pv-model"
         kwargs = {
             "case_name": definition.code,
             **common,
-            "include_bess": not is_reference,
-            "include_boiler": True,
-            "include_heat_pump": not is_community,
-            "heat_pump_share_pct": options["heat_pump_share_pct"],
+            "community_settlement": is_community,
+            "rule_based_boiler": model_boiler,
+            "hp_profiles_csv": options.get("hp_profiles_csv"),
             "bess_share_pct": 0.0 if is_reference else options["bess_share_pct"],
-            "boiler_tariff": "B" if is_reference else "A",
+            "boiler_tariff": "A" if model_boiler else "B",
             "pv_ratio": options["pv_ratio"],
-            "scenario": "b" if is_community else "a",
-            "allow_grid_charge_for_min_soc": options["allow_grid_charge_for_min_soc"],
             "sharing_mode": options["sharing_mode"],
         }
+        if is_reference:
+            hp_csv = options.get("hp_profiles_csv")
+            hp_mode = options.get("hp_mode", "csv" if hp_csv is not None else "off")
+            if hp_mode not in {"off", "csv", "generated"}:
+                raise ScenarioError("hp_mode csak 'off', 'csv' vagy 'generated' lehet.")
+            if (hp_mode == "csv") != (hp_csv is not None):
+                raise ScenarioError("A --hp-profiles csak csv módban használható, ott kötelező.")
+            generator_keys = {"hp_input_users", "hp_share_pct", "hp_seed"}
+            if hp_mode != "generated" and generator_keys.intersection(options):
+                raise ScenarioError("A generálási beállításokhoz generated mód szükséges.")
+            hp_share = options.get("hp_share_pct")
+            if hp_share is not None and not 0 <= hp_share <= 100:
+                raise ScenarioError("hp_share_pct értéke 0 és 100 között lehet.")
+            kwargs.update(hp_mode=hp_mode, **{
+                key: options[key] for key in generator_keys if key in options
+            })
     elif definition.runner == "individual_optimized":
         kwargs = {
             **common,
@@ -235,17 +240,13 @@ def build_execution_plan(code: str, **overrides: Any) -> ScenarioExecutionPlan:
         }
     elif definition.runner == "community_optimized":
         kwargs = {
-            "allow_grid_charge_for_min_soc": options["allow_grid_charge_for_min_soc"],
-            "case_name": definition.code,
             **common,
-            "include_bess": True,
+            "solver": options.get("solver"),
             "bess_share_pct": options["bess_share_pct"],
-            "boiler_tariff": "A",
             "sharing_mode": options["sharing_mode"],
             "objective": "grid" if definition.objective == "energy" else "bill",
             "run_lp": options["run_lp"],
             "pv_ratio": options["pv_ratio"],
-            "settlement_mode": definition.settlement,
         }
     else:
         raise ScenarioIncompleteError(f"A(z) {definition.code} futtatója nincs bekötve.")
@@ -255,15 +256,17 @@ def build_execution_plan(code: str, **overrides: Any) -> ScenarioExecutionPlan:
 
 def _resolve_runner(runner: str) -> Callable[..., dict]:
     if runner.startswith("nonoptimized"):
-        raise ScenarioIncompleteError("The master non-optimized simulation is not wired into the scenario runner.")
+        from NotOptimizedScenarios.run_nonoptimized import run
+
+        return run
     if runner == "individual_optimized":
         from OptimizedScenarios.run_individual_optimization import run
 
         return run
     if runner == "community_optimized":
-        raise ScenarioIncompleteError(
-            "A közösségi optimalizáló még nincs bekötve az egységes futtatóba."
-        )
+        from OptimizedCommunityScenarios.run_community import run
+
+        return run
     raise ScenarioIncompleteError(f"Ismeretlen futtató: {runner}")
 
 
